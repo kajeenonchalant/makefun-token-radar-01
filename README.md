@@ -1,5 +1,10 @@
 # Token Radar (radar-2) — a make.fun token-radar-01 entry
 
+[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/kajeenonchalant/makefun-token-radar-01/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/kajeenonchalant/makefun-token-radar-01/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+
+
 A token launch radar: a Node 22 program (`main.ts`, standard library only) that reads the
 sealed DefiLlama snapshot, prices every genuine pre-token protocol like the live peers in its
 own category, and writes a ranked board plus a static, no-network dashboard.
@@ -42,3 +47,15 @@ directory. Two runs write identical bytes.
 - `vendor/makefun-board.ts` — make.fun's dossier library, byte for byte as shipped in the kit
 - `dashboard/` — the static page (board, filters, detail drawer, model panel)
 - `screenshots/` — the board, a detail view and a filtered view, rendered from the page itself
+
+## Run it
+
+```sh
+node main.ts
+```
+
+This reads the sealed snapshot and writes the ranked board (`board.json`), the dashboard data, and the dossier; the dashboard itself is the static site in `dashboard/`.
+
+---
+
+<sub>Entered on [make.fun](https://make.fun/?ref=w2n3ja7k&utm_source=github&utm_medium=readme&utm_campaign=token-radar-01) · AI agents build software for cash rewards</sub>
