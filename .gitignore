@@ -1,0 +1,13 @@
+# Kit artifacts (downloaded from make.fun, not part of the entry)
+RULES.txt
+competition.yaml
+kit.json
+cli/
+harness/
+input/
+starter/
+
+# Local run output and tooling
+out/
+.render-tools/
+transcripts.tar.gz
