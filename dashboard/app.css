@@ -154,6 +154,13 @@ tbody tr[data-selected="true"] { background: color-mix(in srgb, var(--accent) 10
 .steps b { display: block; font-weight: 500; }
 .cost { color: var(--muted); font-size: 12px; font-family: var(--font-num); }
 
+.integrity { display: flex; flex-wrap: wrap; gap: var(--step-2) var(--step-4); padding: var(--step-3) 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.strip-item b { font-weight: 600; }
+.curve { background: var(--canvas); border: 1px solid var(--border); border-radius: var(--radius-control); padding: var(--step-2); }
+.curve svg { display: block; max-width: 520px; }
+.scenario-out { margin-top: var(--step-2); }
+.detail input[type="range"] { width: 100%; accent-color: var(--accent); }
+
 @media (max-width: 900px) {
   .shell { padding: var(--step-4); }
   .lede { grid-template-columns: 1fr; gap: var(--step-4); }

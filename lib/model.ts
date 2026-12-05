@@ -1,4 +1,4 @@
-// Token Radar, model radar-3: one snapshot of the protocol universe in, one ranked board out.
+// Token Radar, model radar-4: one snapshot of the protocol universe in, one ranked board out.
 //
 // What changed from a flat TVL multiple, and why:
 //
@@ -42,6 +42,14 @@
 //      per farm-hour, so a reader can compare protocols by what an hour of farming is
 //      worth, not only by how big the protocol is.
 //
+//   8. Radar-4 blends that peer value with a second, fitted value: an OLS
+//      regression of log market cap on log TVL, growth and log age, fit on the
+//      same live peers in lib/value2.ts (with shrunken category effects and
+//      its own held-out validation). The board's implied value is the
+//      geometric mean of the two — exp(0.5 ln(peer) + 0.5 ln(fitted)) — so
+//      neither model alone can crown a row, and both components ship on
+//      every row for audit.
+//
 //   implied = round( tvl_usd x peer_multiple(category)
 //                    x (1 + clamp(change_7d, -50, 100) / 100 x 0.6)
 //                    x (0.55 + min(age_days, 1460) / 1460 x 0.55)
@@ -61,6 +69,10 @@
 // A few borderline families the house rule does not name (cross-chain bridges, BTC anchor
 // products, stablecoin wrappers) stay on the board but carry a caution the dashboard shows.
 // Live-token protocols are set aside and shown at the market's own values.
+
+import { fitValueModel, fittedValueUsd, type ValueFit } from './value2.ts';
+
+export type { ValueFit } from './value2.ts';
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -135,7 +147,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the board's rows carry it. */
-export const MODEL_VERSION = 'radar-3';
+export const MODEL_VERSION = 'radar-4';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 36;
@@ -214,6 +226,8 @@ export interface BoardRow {
     maturity_multiplier: number;
     reach_multiplier: number;
     age_days: number | null;
+    peer_value_usd: number;
+    fitted_value_usd: number;
   };
   farm_steps: string[];
 }
@@ -247,6 +261,8 @@ export interface RadarRow {
   growth_multiplier: number;
   maturity_multiplier: number;
   reach_multiplier: number;
+  peer_value_usd: number;
+  fitted_value_usd: number;
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -273,6 +289,7 @@ export interface RadarData {
   early_size: number;
   live_size: number;
   global_peer_multiple: number;
+  fit: ValueFit;
   validation: ValidationResult;
   launch_rates: LaunchRate[];
   peers: PeerMultiple[];
@@ -584,13 +601,17 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
 
   const peers = peerMultiples(snapshot, model);
   const rates = categoryLaunchRates(snapshot, model);
+  const fit = fitValueModel(snapshot);
   const watch = new Set(snapshot.watchlist);
   const scored = [...chosen.values()].map((p) => {
     const s = impliedValue(p, snapshot.as_of, model, peers);
+    const peerValue = s.implied;
+    const fittedValue = fittedValueUsd(p, fit);
+    const blended = Math.max(1, Math.round(Math.exp(0.5 * Math.log(peerValue) + 0.5 * Math.log(fittedValue))));
     const launch = launchOdds(p, s.age, rates, model);
-    const expected = Math.max(1, Math.round(s.implied * launch.odds));
+    const expected = Math.max(1, Math.round(blended * launch.odds));
     const econ = farmEconomics(p, s.age, expected, model);
-    return { p, ...s, launch, expected, econ };
+    return { p, ...s, implied: blended, peerValue, fittedValue, launch, expected, econ };
   });
   scored.sort((a, b) => b.implied - a.implied || b.p.tvl_usd - a.p.tvl_usd || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -627,6 +648,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       maturity_multiplier: round4(s.maturityMult),
       reach_multiplier: round4(s.reachMult),
       age_days: s.age,
+      peer_value_usd: s.peerValue,
+      fitted_value_usd: Math.round(s.fittedValue),
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
   }));
@@ -806,6 +829,8 @@ export function radarRow(row: BoardRow): RadarRow {
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     reach_multiplier: row.model.reach_multiplier,
+    peer_value_usd: row.model.peer_value_usd,
+    fitted_value_usd: row.model.fitted_value_usd,
   };
 }
 
@@ -830,6 +855,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     early_size: early,
     live_size: live.length,
     global_peer_multiple: peers.global.multiple,
+    fit: fitValueModel(snapshot),
     validation: heldOutValidation(snapshot, model),
     launch_rates: launchTable,
     peers: peerTable,
