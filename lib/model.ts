@@ -1,4 +1,4 @@
-// Token Radar, model radar-2: one snapshot of the protocol universe in, one ranked board out.
+// Token Radar, model radar-3: one snapshot of the protocol universe in, one ranked board out.
 //
 // What changed from a flat TVL multiple, and why:
 //
@@ -21,10 +21,34 @@
 //      surface a launch can land on and another place a farmer can qualify, worth +2% each,
 //      capped at seven extra chains.
 //
+//   5. Launch odds price whether a token ever comes. The snapshot itself says how often
+//      protocols in each category have launched: the share of that category's protocols
+//      whose token already trades is the category's base rate (the global share where a
+//      category is too thin to read), and the odds decay with age, because a protocol that
+//      has run years with no token on record is less likely to ever issue one than a young
+//      one in the same category. Expected value is the implied value times those odds:
+//      the conditional price of a launch, weighted by the chance it happens at all.
+//
+//   6. The peer multiple is checked, not trusted. One in five live-token protocols,
+//      picked by slug order, is held out; the peer table is fit on the other four fifths
+//      and asked to predict the held-out market caps. The dashboard reports the median
+//      absolute log error and the share predicted within 2x, so a reader can see how far
+//      a peer-priced value is usually off before farming on it.
+//
+//   7. Every farm plan ends in a verdict, not just a list of costs. The plan's own
+//      steps fix the gas bill (one transaction per action, at the chain's typical gas)
+//      and the hours (setup, actions, weekly checks, claim and logging), and the verdict
+//      divides the expected value, less the gas, by those hours: a net expected value
+//      per farm-hour, so a reader can compare protocols by what an hour of farming is
+//      worth, not only by how big the protocol is.
+//
 //   implied = round( tvl_usd x peer_multiple(category)
 //                    x (1 + clamp(change_7d, -50, 100) / 100 x 0.6)
 //                    x (0.55 + min(age_days, 1460) / 1460 x 0.55)
 //                    x (1 + min(chains - 1, 7) x 0.02) )
+//   launch_odds = clamp( category_launch_rate x (1 - 0.5 x min(age_days, 1460) / 1460), 0.01, 0.95 )
+//   expected_value = round( implied x launch_odds )
+//   net_per_hour = round( (expected_value - farm_gas_usd) / farm_hours )
 //
 // The board ranks every genuine pre-token protocol in the snapshot (198 on this one), not a
 // capped early list: the watchlist's 40 are the floor, and the other 158 are the early radar
@@ -75,6 +99,15 @@ export interface ModelConstants {
   unknown_age_days: number;
   reach_per_chain: number;
   reach_max_extra_chains: number;
+  launch_age_days: number;
+  launch_age_decay: number;
+  launch_floor: number;
+  launch_cap: number;
+  min_category_protocols: number;
+  validation_fold: number;
+  ev_hour_strong: number;
+  ev_hour_worth: number;
+  ev_hour_marginal: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -90,10 +123,19 @@ export const MODEL: ModelConstants = {
   unknown_age_days: 365,
   reach_per_chain: 0.02,
   reach_max_extra_chains: 7,
+  launch_age_days: 1460,
+  launch_age_decay: 0.5,
+  launch_floor: 0.01,
+  launch_cap: 0.95,
+  min_category_protocols: 5,
+  validation_fold: 5,
+  ev_hour_strong: 100_000,
+  ev_hour_worth: 10_000,
+  ev_hour_marginal: 1_000,
 };
 
 /** The model's version label: the dashboard names it and the board's rows carry it. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 36;
@@ -104,6 +146,30 @@ export interface PeerMultiple {
   multiple: number;
   peers: number;
   source: 'category' | 'global';
+}
+
+/** One category's launch base rate: how often its protocols have a token already. */
+export interface LaunchRate {
+  category: string;
+  base_rate: number;
+  live: number;
+  pre_token: number;
+  source: 'category' | 'global';
+}
+
+/** The held-out check of the peer multiple: how far its predictions land off the truth. */
+export interface ValidationResult {
+  held_out: number;
+  median_abs_log_error: number;
+  within_2x: number;
+}
+
+/** One farm plan's economics: what the plan costs, how long it takes, and the verdict. */
+export interface FarmEconomics {
+  gas_cost_usd: number;
+  hours: number;
+  net_per_hour_usd: number;
+  verdict: string;
 }
 
 /** A farm step: the action, what it costs, and how long it takes. */
@@ -132,6 +198,13 @@ export interface BoardRow {
   age_days: number | null;
   opportunity_score: number;
   implied_value_usd: number;
+  launch_odds: number;
+  launch_base_rate: number;
+  expected_value_usd: number;
+  farm_gas_usd: number;
+  farm_hours: number;
+  farm_net_per_hour_usd: number;
+  farm_verdict: string;
   model: {
     peer_multiple: number;
     peer_count: number;
@@ -161,6 +234,13 @@ export interface RadarRow {
   caution: string | null;
   opportunity_score: number;
   implied_value_usd: number;
+  launch_odds: number;
+  launch_base_rate: number;
+  expected_value_usd: number;
+  farm_gas_usd: number;
+  farm_hours: number;
+  farm_net_per_hour_usd: number;
+  farm_verdict: string;
   peer_multiple: number;
   peer_count: number;
   peer_source: 'category' | 'global';
@@ -193,6 +273,8 @@ export interface RadarData {
   early_size: number;
   live_size: number;
   global_peer_multiple: number;
+  validation: ValidationResult;
+  launch_rates: LaunchRate[];
   peers: PeerMultiple[];
   rows: RadarRow[];
   live: LiveRow[];
@@ -237,9 +319,14 @@ const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
  * and into the global median. Multiples are capped so no single category's froth sets a base.
  */
 export function peerMultiples(snapshot: Snapshot, model: ModelConstants = MODEL): { byCategory: Map<string, PeerMultiple>; global: PeerMultiple } {
+  return peerMultiplesFor(snapshot.protocols, model);
+}
+
+/** The peer evidence from one list of protocols: the same medians, over a chosen subset. */
+export function peerMultiplesFor(protocols: SnapshotProtocol[], model: ModelConstants = MODEL): { byCategory: Map<string, PeerMultiple>; global: PeerMultiple } {
   const ratiosByCategory = new Map<string, number[]>();
   const all: number[] = [];
-  for (const p of snapshot.protocols) {
+  for (const p of protocols) {
     if (p.mcap_usd === null || p.tvl_usd <= 0) continue;
     const ratio = p.mcap_usd / p.tvl_usd;
     if (!Number.isFinite(ratio) || ratio <= 0) continue;
@@ -288,6 +375,131 @@ export function impliedValue(
   const base = protocol.tvl_usd * peer.multiple;
   const implied = Math.max(1, Math.round(base * growthMult * maturityMult * reachMult));
   return { implied, growthPct, growthMult, maturityMult, reachMult, age, peer };
+}
+
+/**
+ * How often protocols in each category have launched: the share of the category's
+ * protocols whose token already trades, read out of the same snapshot. A category
+ * too thin to read falls back to the global share. The count is live protocols
+ * against rankable pre-token ones, so wrapped and bridged products never vote.
+ */
+export function categoryLaunchRates(snapshot: Snapshot, model: ModelConstants = MODEL): { byCategory: Map<string, LaunchRate>; global: LaunchRate } {
+  const liveByCategory = new Map<string, number>();
+  const preByCategory = new Map<string, number>();
+  let liveTotal = 0;
+  let preTotal = 0;
+  for (const p of snapshot.protocols) {
+    const key = p.category ?? 'Other';
+    if (isPreToken(p) && isRankable(p)) {
+      preByCategory.set(key, (preByCategory.get(key) ?? 0) + 1);
+      preTotal += 1;
+    } else if (!isPreToken(p)) {
+      liveByCategory.set(key, (liveByCategory.get(key) ?? 0) + 1);
+      liveTotal += 1;
+    }
+  }
+  const global: LaunchRate = {
+    category: 'All protocols',
+    base_rate: liveTotal + preTotal > 0 ? round4(liveTotal / (liveTotal + preTotal)) : 0.5,
+    live: liveTotal,
+    pre_token: preTotal,
+    source: 'global',
+  };
+  const byCategory = new Map<string, LaunchRate>();
+  const categories = new Set([...liveByCategory.keys(), ...preByCategory.keys()]);
+  for (const category of categories) {
+    const live = liveByCategory.get(category) ?? 0;
+    const pre = preByCategory.get(category) ?? 0;
+    if (live + pre < model.min_category_protocols) continue;
+    byCategory.set(category, { category, base_rate: round4(live / (live + pre)), live, pre_token: pre, source: 'category' });
+  }
+  return { byCategory, global };
+}
+
+/**
+ * One protocol's launch odds: its category's base rate, decayed with age. A protocol
+ * that has run four years with no token on record keeps half its category's odds;
+ * a young one keeps them whole. An unknown age is read as one year.
+ */
+export function launchOdds(
+  p: SnapshotProtocol,
+  age: number | null,
+  rates: { byCategory: Map<string, LaunchRate>; global: LaunchRate },
+  model: ModelConstants = MODEL,
+): { odds: number; baseRate: number } {
+  const rate = rates.byCategory.get(p.category ?? 'Other') ?? rates.global;
+  const ageForModel = age ?? model.unknown_age_days;
+  const ageFactor = 1 - model.launch_age_decay * (Math.min(Math.max(ageForModel, 0), model.launch_age_days) / model.launch_age_days);
+  const odds = Math.min(model.launch_cap, Math.max(model.launch_floor, rate.base_rate * ageFactor));
+  return { odds: round4(odds), baseRate: rate.base_rate };
+}
+
+/**
+ * The held-out check of the peer multiple: every fifth live-token protocol by slug
+ * order is set aside, the peer table is fit on the rest, and the model's own implied
+ * value is computed for each held-out protocol and compared with its real market
+ * cap. The median absolute log error says how far a peer-priced value typically
+ * lands from the market's own number.
+ */
+export function heldOutValidation(snapshot: Snapshot, model: ModelConstants = MODEL): ValidationResult {
+  const live = snapshot.protocols
+    .filter((p) => p.mcap_usd !== null && p.tvl_usd > 0)
+    .sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  const fold = Math.max(2, model.validation_fold);
+  const test = live.filter((_, i) => i % fold === fold - 1);
+  const train = live.filter((_, i) => i % fold !== fold - 1);
+  const peers = peerMultiplesFor(train, model);
+  const errors: number[] = [];
+  let within = 0;
+  for (const p of test) {
+    const predicted = impliedValue(p, snapshot.as_of, model, peers).implied;
+    const actual = p.mcap_usd!;
+    if (predicted <= 0 || actual <= 0) continue;
+    const ratio = actual / predicted;
+    errors.push(Math.abs(Math.log(ratio)));
+    if (ratio >= 0.5 && ratio <= 2) within += 1;
+  }
+  if (errors.length === 0) return { held_out: 0, median_abs_log_error: 0, within_2x: 0 };
+  return {
+    held_out: errors.length,
+    median_abs_log_error: round4(median(errors)),
+    within_2x: round4(within / errors.length),
+  };
+}
+
+/** What one transaction realistically costs in dollars on a chain, the midpoint of the gas range the farm steps quote. */
+export function gasUsdFor(chain: string): number {
+  if (chain === 'Ethereum') return 11.5;
+  if (chain === 'Solana') return 0.5;
+  if (chain === 'Bitcoin') return 4;
+  if (['Arbitrum', 'Base', 'Optimism', 'Linea', 'Scroll', 'zkSync Era', 'Mantle', 'Mode', 'Unichain', 'Sonic', 'Berachain'].includes(chain)) return 2;
+  return 3.5;
+}
+
+/** The verdict a net expected value per farm-hour earns, in the model's own bands. */
+export function farmVerdict(netPerHour: number, model: ModelConstants = MODEL): string {
+  if (netPerHour >= model.ev_hour_strong) return 'Strong farm';
+  if (netPerHour >= model.ev_hour_worth) return 'Worth farming';
+  if (netPerHour >= model.ev_hour_marginal) return 'Marginal';
+  return 'Thin';
+}
+
+/**
+ * One farm plan's economics, from the plan's own steps: one transaction per action
+ * (setup, core action, two for the second action, one a week, one to claim) at the
+ * chain's typical gas, and the plan's own minutes (setup, actions, weekly checks,
+ * claim and logging). Net per hour is the expected value less the gas, over those
+ * hours: what an hour spent farming this protocol is worth on the model's numbers.
+ */
+export function farmEconomics(p: SnapshotProtocol, age: number | null, expectedValue: number, model: ModelConstants = MODEL): FarmEconomics {
+  const hold = holdDaysFor(age);
+  const weeks = Math.max(2, Math.round(hold / 7));
+  const transactions = 5 + weeks;
+  const gasCost = Math.round(transactions * gasUsdFor(chainOf(p)) * 100) / 100;
+  const minutes = 70 + 15 * weeks;
+  const hours = Math.round((minutes / 60) * 10) / 10;
+  const netPerHour = Math.max(0, Math.round((expectedValue - gasCost) / (minutes / 60)));
+  return { gas_cost_usd: gasCost, hours, net_per_hour_usd: netPerHour, verdict: farmVerdict(netPerHour, model) };
 }
 
 /**
@@ -371,10 +583,14 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   }
 
   const peers = peerMultiples(snapshot, model);
+  const rates = categoryLaunchRates(snapshot, model);
   const watch = new Set(snapshot.watchlist);
   const scored = [...chosen.values()].map((p) => {
     const s = impliedValue(p, snapshot.as_of, model, peers);
-    return { p, ...s };
+    const launch = launchOdds(p, s.age, rates, model);
+    const expected = Math.max(1, Math.round(s.implied * launch.odds));
+    const econ = farmEconomics(p, s.age, expected, model);
+    return { p, ...s, launch, expected, econ };
   });
   scored.sort((a, b) => b.implied - a.implied || b.p.tvl_usd - a.p.tvl_usd || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -395,6 +611,13 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     age_days: s.age,
     opportunity_score: opportunityScore(s.p, s.age),
     implied_value_usd: s.implied,
+    launch_odds: s.launch.odds,
+    launch_base_rate: s.launch.baseRate,
+    expected_value_usd: s.expected,
+    farm_gas_usd: s.econ.gas_cost_usd,
+    farm_hours: s.econ.hours,
+    farm_net_per_hour_usd: s.econ.net_per_hour_usd,
+    farm_verdict: s.econ.verdict,
     model: {
       peer_multiple: s.peer.multiple,
       peer_count: s.peer.peers,
@@ -570,6 +793,13 @@ export function radarRow(row: BoardRow): RadarRow {
     caution: row.caution,
     opportunity_score: row.opportunity_score,
     implied_value_usd: row.implied_value_usd,
+    launch_odds: row.launch_odds,
+    launch_base_rate: row.launch_base_rate,
+    expected_value_usd: row.expected_value_usd,
+    farm_gas_usd: row.farm_gas_usd,
+    farm_hours: row.farm_hours,
+    farm_net_per_hour_usd: row.farm_net_per_hour_usd,
+    farm_verdict: row.farm_verdict,
     peer_multiple: row.model.peer_multiple,
     peer_count: row.model.peer_count,
     peer_source: row.model.peer_source,
@@ -584,8 +814,10 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   const peers = peerMultiples(snapshot, model);
+  const rates = categoryLaunchRates(snapshot, model);
   const early = board.filter((r) => !r.watchlist).length;
   const peerTable = [...peers.byCategory.values()].sort((a, b) => b.peers - a.peers || b.multiple - a.multiple).slice(0, 14);
+  const launchTable = [...rates.byCategory.values()].sort((a, b) => b.live + b.pre_token - (a.live + a.pre_token)).slice(0, 14);
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -598,6 +830,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     early_size: early,
     live_size: live.length,
     global_peer_multiple: peers.global.multiple,
+    validation: heldOutValidation(snapshot, model),
+    launch_rates: launchTable,
     peers: peerTable,
     rows: board.map(radarRow),
     live,

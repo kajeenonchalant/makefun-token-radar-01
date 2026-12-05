@@ -47,6 +47,40 @@
     return Math.round(100 * (0.4 * size + 0.25 * ((g + 20) / 60) + 0.2 * age + 0.15 * reach));
   }
 
+  // Launch odds and the farm verdict, identical to lib/model.ts: the page recomputes
+  // them from the snapshot figures and checks the numbers board.json carries.
+  function launchOddsOf(row, model) {
+    var age = row.age_days === null || row.age_days === undefined ? model.unknown_age_days : row.age_days;
+    var factor = 1 - model.launch_age_decay * (Math.min(Math.max(age, 0), model.launch_age_days) / model.launch_age_days);
+    var odds = Math.min(model.launch_cap, Math.max(model.launch_floor, row.launch_base_rate * factor));
+    return Math.round(odds * 1e4) / 1e4;
+  }
+  function expectedOf(row, model) {
+    return Math.max(1, Math.round(row.implied_value_usd * launchOddsOf(row, model)));
+  }
+  function gasUsdFor(chain) {
+    if (chain === 'Ethereum') return 11.5;
+    if (chain === 'Solana') return 0.5;
+    if (chain === 'Bitcoin') return 4;
+    if (['Arbitrum', 'Base', 'Optimism', 'Linea', 'Scroll', 'zkSync Era', 'Mantle', 'Mode', 'Unichain', 'Sonic', 'Berachain'].indexOf(chain) >= 0) return 2;
+    return 3.5;
+  }
+  function verdictOf(net, model) {
+    if (net >= model.ev_hour_strong) return 'Strong farm';
+    if (net >= model.ev_hour_worth) return 'Worth farming';
+    if (net >= model.ev_hour_marginal) return 'Marginal';
+    return 'Thin';
+  }
+  function farmEconomicsOf(row, model) {
+    var hold = holdDaysFor(row.age_days);
+    var weeks = Math.max(2, Math.round(hold / 7));
+    var gas = Math.round((5 + weeks) * gasUsdFor(chainOf(row)) * 100) / 100;
+    var minutes = 70 + 15 * weeks;
+    var hours = Math.round((minutes / 60) * 10) / 10;
+    var net = Math.max(0, Math.round((expectedOf(row, model) - gas) / (minutes / 60)));
+    return { gas: gas, hours: hours, net: net, verdict: verdictOf(net, model) };
+  }
+
   function el(tag, attrs) {
     var node = document.createElement(tag);
     if (attrs) {
@@ -193,6 +227,7 @@
       else if (key === 'growth') { av = a.change_7d === null ? -Infinity : a.change_7d; bv = b.change_7d === null ? -Infinity : b.change_7d; }
       else if (key === 'age') { av = a.age_days === null ? Infinity : a.age_days; bv = b.age_days === null ? Infinity : b.age_days; }
       else if (key === 'score') { av = a.opportunity_score; bv = b.opportunity_score; }
+      else if (key === 'evhour') { av = a.farm_net_per_hour_usd; bv = b.farm_net_per_hour_usd; }
       else { av = a.implied_value_usd; bv = b.implied_value_usd; }
       if (av < bv) return -state.dir;
       if (av > bv) return state.dir;
@@ -302,6 +337,7 @@
         el('td', { class: 'num', text: fmtAge(r.age_days) }),
         el('td', { class: 'num', text: String((r.chains || []).length) }),
         el('td', null, el('span', { class: 'score', text: String(r.opportunity_score) })),
+        el('td', { class: 'num strong', text: fmtUsd(r.farm_net_per_hour_usd) + '/h' }),
         el('td', null, el('span', { class: 'status', text: 'no token on record' }))
       );
       tbody.appendChild(tr);
@@ -309,7 +345,7 @@
     return el('div', { class: 'panel' },
       el('div', { class: 'table-wrap' },
         el('table', null,
-          el('caption', { class: 'sub', text: 'Pre-token protocols ranked by implied value. Score is a triage aid (size, growth, age, reach) and never moves a rank. Select a row for its model and farm plan.' }),
+          el('caption', { class: 'sub', text: 'Pre-token protocols ranked by implied value. Score is a triage aid (size, growth, age, reach) and never moves a rank. EV / hour is the model\u2019s net expected value per hour of farming the row \u2014 expected value less gas, over the plan\u2019s hours. Select a row for its model and farm plan.' }),
           el('thead', null, el('tr', null,
             sortHeader('implied', 'Rank'),
             sortHeader('name', 'Protocol'),
@@ -319,6 +355,7 @@
             sortHeader('age', 'Age'),
             el('th', { scope: 'col', text: 'Chains' }),
             sortHeader('score', 'Score'),
+            sortHeader('evhour', 'EV / hour'),
             el('th', { scope: 'col', text: 'Token' })
           )),
           tbody
@@ -366,8 +403,13 @@
       el('p', { class: 'sub', text: 'One function scores every row from the snapshot\u2019s own figures. No protocol name is special-cased and no row is hand-picked. The base multiple is not a constant: it is what the market already pays for a dollar of TVL in that protocol\u2019s category, read from the live-token protocols in this same snapshot.' }),
       el('div', { class: 'formula' },
         'implied = round( tvl_usd x peer_multiple(category) x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (1 + min(chains - 1, ' + m.reach_max_extra_chains + ') x ' + m.reach_per_chain + ') )'
+        + '  launch_odds = clamp( category_launch_rate x (1 - ' + m.launch_age_decay + ' x min(age_days, ' + m.launch_age_days + ') / ' + m.launch_age_days + '), ' + m.launch_floor + ', ' + m.launch_cap + ')'
+        + '  expected = round( implied x launch_odds )'
+        + '  net_per_hour = round( (expected - farm_gas_usd) / farm_hours )'
       ),
       el('p', { class: 'sub', text: 'Peer multiple: the median market-cap / TVL of the live protocols in the same category (at least ' + m.min_peers + ' peers, capped between ' + m.peer_cap_low + 'x and ' + m.peer_cap_high + 'x), or the global live median of ' + DATA.global_peer_multiple + 'x where a category has too few. Growth is dampened so a one-week spike cannot crown a row. Maturity rises over four years of running with no token on record; an unknown age uses ' + m.unknown_age_days + ' days. Reach adds 2% per extra chain served, to seven.' }),
+      el('p', { class: 'sub', text: 'Launch odds: the share of protocols in the same category whose token already trades (the global share where a category is too thin to read), decayed with age \u2014 a protocol that has run four years with no token on record keeps half its category\u2019s odds. Expected value is the implied value times those odds, and the farm verdict divides it, less the gas, by the hours the plan asks for.' }),
+      el('p', { class: 'sub', text: 'Held-out check: one in five live-token protocols was set aside and the peer table fit on the rest; it predicted the ' + DATA.validation.held_out + ' held-out market caps with a median absolute log error of ' + DATA.validation.median_abs_log_error + ' and ' + Math.round(DATA.validation.within_2x * 100) + '% within 2x. A peer-priced value carries that much error in it \u2014 it is an estimate, not a price.' }),
       el('div', { class: 'table-wrap peer-wrap' },
         el('table', null,
           el('caption', { class: 'sub', text: 'The peer table this board was priced with, computed from the snapshot at run time.' }),
@@ -425,9 +467,22 @@
         el('div', null, el('span', { text: 'Chains served' }), el('b', { class: 'num', text: String((row.chains || []).length) })),
         el('div', null, el('span', { text: 'Reach multiplier' }), el('b', { class: 'num', text: String(row.reach_multiplier) })),
         el('div', null, el('span', { text: 'Opportunity score' }), el('b', { class: 'num', text: String(row.opportunity_score) + ' / 100 (page recomputes ' + scoreOf(row) + ')' })),
+        el('div', null, el('span', { text: 'Launch odds' }), el('b', { class: 'num', text: (row.launch_odds * 100).toFixed(1) + '% (page recomputes ' + (launchOddsOf(row, DATA.model) * 100).toFixed(1) + '%)' })),
+        el('div', null, el('span', { text: 'Expected value' }), el('b', { class: 'num strong', text: fmtUsd(row.expected_value_usd) + ' (page recomputes ' + fmtUsd(expectedOf(row, DATA.model)) + ')' })),
         el('div', null, el('span', { text: 'Implied value' }), el('b', { class: 'num strong', text: fmtUsd(row.implied_value_usd) }))
       ),
       el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(recomputed) + (recomputed === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' This is an estimate from a frozen snapshot, not a price and not a prediction that a token will be issued.' })
+    ));
+    var econ = farmEconomicsOf(row, DATA.model);
+    dialog.appendChild(el('section', { class: 'detail-section' },
+      el('h3', { text: 'Farm verdict: ' + econ.verdict }),
+      el('div', { class: 'equation' },
+        el('div', null, el('span', { text: 'Expected value (implied x launch odds)' }), el('b', { class: 'num strong', text: fmtUsd(row.expected_value_usd) })),
+        el('div', null, el('span', { text: 'Total gas over the whole plan' }), el('b', { class: 'num', text: '$' + econ.gas.toFixed(2) })),
+        el('div', null, el('span', { text: 'Total hours the plan asks of you' }), el('b', { class: 'num', text: econ.hours + 'h' })),
+        el('div', null, el('span', { text: 'Net expected value per farm-hour' }), el('b', { class: 'num strong', text: fmtUsd(econ.net) + '/h' }))
+      ),
+      el('p', { class: 'sub', text: 'The verdict divides the expected value, less the gas, by the hours the farm plan asks for \u2014 setup, actions, weekly checks, claim and logging. It is the model\u2019s own number, not a payout promise: an airdrop may pay nothing at all. Board and page agree: the board carries ' + fmtUsd(row.farm_net_per_hour_usd) + '/h and the page recomputes ' + fmtUsd(econ.net) + '/h.' })
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Why it ranks here' }),

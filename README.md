@@ -1,4 +1,4 @@
-# Token Radar (radar-2) — a make.fun token-radar-01 entry
+# Token Radar (radar-3) — a make.fun token-radar-01 entry
 
 [![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![rank](https://make.fun/badge/token-radar-01/kajeenonchalant/makefun-token-radar-01/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
@@ -16,6 +16,9 @@ implied = round( tvl_usd x peer_multiple(category)
                  x (1 + clamp(change_7d, -50, 100) / 100 x 0.6)
                  x (0.55 + min(age_days, 1460) / 1460 x 0.55)
                  x (1 + min(chains - 1, 7) x 0.02) )
+launch_odds = clamp( category_launch_rate x (1 - 0.5 x min(age_days, 1460) / 1460), 0.01, 0.95 )
+expected_value = round( implied x launch_odds )
+net_per_hour = round( (expected_value - farm_gas_usd) / farm_hours )
 ```
 
 - **Peer multiple** — the median market-cap / TVL of the live-token protocols in the same
@@ -26,10 +29,21 @@ implied = round( tvl_usd x peer_multiple(category)
   trades (bridge / liquid staking / restaking / exchange categories, wrapped-staked-staking
   names, exchange-name prefixes, version markers). 198 of the snapshot's 758 protocols are
   ranked; all 40 watchlist protocols are covered.
+- **Launch odds** — the share of protocols in the same category whose token already
+  trades (the global share where a category is too thin to read), decayed with age:
+  a protocol that has run four years with no token on record keeps half its
+  category's odds. Expected value is the implied value times those odds.
+- **Held-out validation** — one in five live-token protocols is set aside, the peer
+  table is fit on the rest, and the held-out market caps are predicted from TVL
+  alone; the dashboard reports the median absolute log error and the share within
+  2x, so the peer multiple is checked, not trusted.
 - **Farm plans** — seven concrete steps per row, generated from the row's own category,
   chains, TVL and age: wallet setup with chain-realistic gas, a core action, a second
   different qualifying action, a weekly cadence, a hold with a TVL exit rule, a claim-safety
-  step and a logging step. Every step states its cost and its time.
+  step and a logging step. Every step states its cost and its time. Each row also
+  carries a farm verdict: the plan's total gas and hours, and the net expected value
+  per farm-hour (expected value less gas, over the plan's hours), sortable on the
+  board as EV / hour.
 
 ## Run it
 
