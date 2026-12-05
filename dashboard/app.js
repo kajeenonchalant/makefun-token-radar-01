@@ -9,7 +9,7 @@
   var DATA = window.RADAR;
   if (!DATA) return;
   var app = document.getElementById('board');
-  var state = { q: '', category: 'all', chain: 'all', watch: false, min: 0, tab: 'pre-token', sort: 'implied', dir: -1, selected: null };
+  var state = { q: '', category: 'all', chain: 'all', verdict: 'all', watch: false, min: 0, tab: 'pre-token', sort: 'implied', dir: -1, selected: null };
 
   var usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   function fmtUsd(n) {
@@ -83,6 +83,12 @@
     if (chain === 'Bitcoin') return 4;
     if (['Arbitrum', 'Base', 'Optimism', 'Linea', 'Scroll', 'zkSync Era', 'Mantle', 'Mode', 'Unichain', 'Sonic', 'Berachain'].indexOf(chain) >= 0) return 2;
     return 3.5;
+  }
+  function verdictClass(v) {
+    if (v === 'Strong farm') return 'strong';
+    if (v === 'Worth farming') return 'worth';
+    if (v === 'Marginal') return 'marginal';
+    return 'thin';
   }
   function verdictOf(net, model) {
     if (net >= model.ev_hour_strong) return 'Strong farm';
@@ -207,6 +213,7 @@
     if (params.get('p')) state.selected = params.get('p');
     if (params.get('category')) state.category = params.get('category');
     if (params.get('chain')) state.chain = params.get('chain');
+    if (params.get('verdict')) state.verdict = params.get('verdict');
     if (params.get('watch') === '1') state.watch = true;
     if (params.get('min')) state.min = Number(params.get('min')) || 0;
     if (params.get('tab') === 'live') state.tab = 'live';
@@ -216,6 +223,7 @@
     if (state.q) params.set('q', state.q);
     if (state.category !== 'all') params.set('category', state.category);
     if (state.chain !== 'all') params.set('chain', state.chain);
+    if (state.verdict !== 'all') params.set('verdict', state.verdict);
     if (state.watch) params.set('watch', '1');
     if (state.min) params.set('min', String(state.min));
     if (state.tab === 'live') params.set('tab', 'live');
@@ -230,6 +238,8 @@
     return DATA.rows.filter(function (r) {
       if (state.category !== 'all' && (r.category || 'Other') !== state.category) return false;
       if (state.chain !== 'all' && (r.chains || []).indexOf(state.chain) < 0) return false;
+      if (state.verdict === 'farm' && r.farm_verdict !== 'Strong farm' && r.farm_verdict !== 'Worth farming') return false;
+      if (state.verdict !== 'all' && state.verdict !== 'farm' && r.farm_verdict !== state.verdict) return false;
       if (state.watch && !r.watchlist) return false;
       if (state.min && r.tvl_usd < state.min) return false;
       if (!q) return true;
@@ -307,6 +317,7 @@
   function controls() {
     var categories = Array.from(new Set(DATA.rows.map(function (r) { return r.category || 'Other'; }))).sort();
     var chains = Array.from(new Set(DATA.rows.reduce(function (acc, r) { return acc.concat(r.chains || []); }, []))).sort();
+    var verdicts = Array.from(new Set(DATA.rows.map(function (r) { return r.farm_verdict; }))).sort();
     var search = el('input', { type: 'search', id: 'q', placeholder: 'Search name, category or chain', value: state.q, 'aria-label': 'Search the board' });
     search.addEventListener('input', function () { state.q = search.value; writeHash(); render(); });
     function select(id, label, values, current, onchange) {
@@ -323,6 +334,7 @@
       el('div', { class: 'field grow' }, el('label', { for: 'q', text: 'Search' }), search),
       select('category', 'Category', [['all', 'All categories']].concat(categories.map(function (c) { return [c, c]; })), state.category, function (v) { state.category = v; }),
       select('chain', 'Chain', [['all', 'All chains']].concat(chains.map(function (c) { return [c, c]; })), state.chain, function (v) { state.chain = v; }),
+      select('verdict', 'Verdict', [['all', 'All verdicts'], ['farm', 'Farm only']].concat(verdicts.map(function (c) { return [c, c]; })), state.verdict, function (v) { state.verdict = v; }),
       select('min', 'Min TVL', [['0', 'Any TVL'], ['10000000', '$10M and up'], ['50000000', '$50M and up'], ['250000000', '$250M and up']], state.min, function (v) { state.min = Number(v) || 0; }),
       el('div', { class: 'field' }, el('span', { class: 'sub', text: 'Coverage' }), watchBtn),
       el('div', { class: 'field' }, el('span', { class: 'sub', text: 'Token status' }), el('div', { class: 'tabs' }, pre, live)),
@@ -345,7 +357,7 @@
       return el('div', { class: 'panel' }, el('div', { class: 'empty' },
         el('h2', { text: 'No protocol matches that filter' }),
         el('p', { text: 'Clear the search or widen the filters to see the board again.' }),
-        el('button', { class: 'button primary', type: 'button', text: 'Clear filters', onclick: function () { state.q = ''; state.category = 'all'; state.chain = 'all'; state.watch = false; state.min = 0; writeHash(); render(); } })
+        el('button', { class: 'button primary', type: 'button', text: 'Clear filters', onclick: function () { state.q = ''; state.category = 'all'; state.chain = 'all'; state.verdict = 'all'; state.watch = false; state.min = 0; writeHash(); render(); } })
       ));
     }
     var max = 0;
@@ -378,6 +390,7 @@
         el('td', { class: 'num', text: String((r.chains || []).length) }),
         el('td', null, el('span', { class: 'score', text: String(r.opportunity_score) })),
         el('td', { class: 'num strong', text: fmtUsd(r.farm_net_per_hour_usd) + '/h' }),
+        el('td', null, el('span', { class: 'verdict ' + verdictClass(r.farm_verdict), text: r.farm_verdict })),
         el('td', null, el('span', { class: 'status', text: 'no token on record' }))
       );
       tbody.appendChild(tr);
@@ -396,6 +409,7 @@
             el('th', { scope: 'col', text: 'Chains' }),
             sortHeader('score', 'Score'),
             sortHeader('evhour', 'EV / hour'),
+            el('th', { scope: 'col', text: 'Verdict' }),
             el('th', { scope: 'col', text: 'Token' })
           )),
           tbody
@@ -496,7 +510,15 @@
     if (row.caution) {
       dialog.appendChild(el('p', { class: 'caution', text: row.caution }));
     }
-    dialog.appendChild(el('section', { class: 'detail-section' },
+    dialog.appendChild(el('div', { class: 'hero', 'aria-label': 'Key numbers' },
+      el('div', { class: 'hero-stat lead' }, el('span', { class: 'hero-num', text: fmtUsd(row.implied_value_usd) }), el('span', { class: 'hero-label', text: 'Implied value' })),
+      el('div', { class: 'hero-stat' }, el('span', { class: 'hero-num', text: fmtUsd(row.expected_value_usd) }), el('span', { class: 'hero-label', text: 'Expected value' })),
+      el('div', { class: 'hero-stat' }, el('span', { class: 'hero-num', text: fmtUsd(row.farm_net_per_hour_usd) + '/h' }), el('span', { class: 'hero-label', text: 'Net EV / hour' })),
+      el('div', { class: 'hero-stat' }, el('span', { class: 'hero-num', text: fmtUsd(row.tvl_usd) }), el('span', { class: 'hero-label', text: 'TVL' })),
+      el('div', { class: 'hero-stat' }, el('span', { class: 'hero-num', text: (row.launch_odds * 100).toFixed(1) + '%' }), el('span', { class: 'hero-label', text: 'Launch odds' })),
+      el('div', { class: 'hero-stat' }, el('span', { class: 'hero-num' }, el('span', { class: 'verdict ' + verdictClass(row.farm_verdict), text: row.farm_verdict })), el('span', { class: 'hero-label', text: 'Farm verdict' }))
+    ));
+    var impliedSection = el('section', { class: 'detail-section' },
       el('h3', { text: 'Implied value' }),
       el('div', { class: 'equation' },
         el('div', null, el('span', { text: 'TVL' }), el('b', { class: 'num', text: fmtUsd(row.tvl_usd) })),
@@ -515,7 +537,8 @@
         el('div', null, el('span', { text: 'Implied value (geometric blend)' }), el('b', { class: 'num strong', text: fmtUsd(row.implied_value_usd) }))
       ),
       el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes the blend as ' + fmtUsd(recomputed) + (blendOk(row) ? ', matching board.json within tolerance.' : ', which differs from the board beyond tolerance: the data would be stale.') + ' This is an estimate from a frozen snapshot, not a price and not a prediction that a token will be issued.' })
-    ));
+    );
+    var curveSection = null;
     (function () {
       if (!DATA.fit || !DATA.live || !DATA.live.length) return;
       var pts = DATA.live.filter(function (r) { return r.tvl_usd > 0 && r.mcap_usd; }).map(function (r) { return [Math.log(r.tvl_usd), Math.log(r.mcap_usd)]; });
@@ -537,8 +560,10 @@
       s += '<circle cx="' + X(sx).toFixed(1) + '" cy="' + Y(Math.log(Math.max(row.implied_value_usd, 1))).toFixed(1) + '" r="5" fill="#e0a83c" stroke="#0b100e"/>';
       s += '<text x="' + L + '" y="' + (H - 6) + '" fill="#93a69a" font-size="11">ln(TVL) \u2192</text><text x="4" y="' + T + '" fill="#93a69a" font-size="11">ln(mcap)</text></svg>';
       var box = el('div', { class: 'curve' }); box.innerHTML = s;
-      dialog.appendChild(el('section', { class: 'detail-section' }, el('h3', { text: 'Fitted peer size curve' }), box, el('p', { class: 'sub', text: 'Live peers (dots), the value2 fitted line at average growth & age for this category, the selected protocol in amber at its blended implied value, and a fainter mark at its fitted value.' })));
+      curveSection = el('section', { class: 'detail-section' }, el('h3', { text: 'Fitted peer size curve' }), box, el('p', { class: 'sub', text: 'Live peers (dots), the value2 fitted line at average growth & age for this category, the selected protocol in amber at its blended implied value, and a fainter mark at its fitted value.' }));
     })();
+    if (curveSection) dialog.appendChild(curveSection);
+    dialog.appendChild(impliedSection);
     (function () {
       var gS = el('input', { type: 'range', min: '0.5', max: '1.5', step: '0.05', value: '1', 'aria-label': 'Growth scenario' });
       var oS = el('input', { type: 'range', min: '0.5', max: '1.5', step: '0.05', value: '1', 'aria-label': 'Launch-odds scenario' });
