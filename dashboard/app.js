@@ -279,8 +279,8 @@
       item('Watchlist', watch + ' / ' + DATA.watchlist_size),
       item('Board rows', String(DATA.rows.length)),
       item('Live peers (fit)', DATA.fit ? String(DATA.fit.n) : 'n/a'),
-      item('Peer validation', 'med |log err| ' + v.median_abs_log_error + ', ' + Math.round((v.within_2x || 0) * 100) + '% within 2x'),
-      item('Value2 validation', 'med |log err| ' + fv.median_abs_log_error + ', ' + Math.round((fv.share_within_2x || 0) * 100) + '% within 2x'),
+      item('Peer model · held-out check', 'med |log err| ' + v.median_abs_log_error + ', ' + Math.round((v.within_2x || 0) * 100) + '% within 2x'),
+      item('Fitted model · held-out check', 'med |log err| ' + fv.median_abs_log_error + ', ' + Math.round((fv.share_within_2x || 0) * 100) + '% within 2x'),
       el('span', { class: 'strip-item' }, el('span', { class: 'sub', text: 'Board gate ' }), el('b', { class: 'num ' + (gate ? 'pos' : 'neg'), text: gate ? 'PASS' : 'FAIL' }))
     );
   }
@@ -467,7 +467,7 @@
       DATA.fit ? el('p', { class: 'sub', text: 'Radar-4 blend: implied is the geometric mean of that peer value and a value2 regression value (log market cap on log TVL, growth and log age, fit on ' + DATA.fit.n + ' live peers, with shrunken category effects). Its own held-out check: median absolute log error ' + DATA.fit.validation.median_abs_log_error + ', ' + Math.round(DATA.fit.validation.share_within_2x * 100) + '% within 2x on ' + DATA.fit.validation.n_holdout + ' held-out peers. Both components are shown on every row.' }) : null,
       el('div', { class: 'table-wrap peer-wrap' },
         el('table', null,
-          el('caption', { class: 'sub', text: 'The peer table this board was priced with, computed from the snapshot at run time.' }),
+          el('caption', { class: 'sub', text: 'Peer multiples this board was priced with \u2014 the median market-cap / TVL of the live protocols in each category, computed from this snapshot at run time.' }),
           el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Category' }), el('th', { scope: 'col', text: 'Median multiple' }), el('th', { scope: 'col', text: 'Live peers' }))),
           el('tbody', null, peerRows)
         )
@@ -518,6 +518,9 @@
       el('div', { class: 'hero-stat' }, el('span', { class: 'hero-num', text: (row.launch_odds * 100).toFixed(1) + '%' }), el('span', { class: 'hero-label', text: 'Launch odds' })),
       el('div', { class: 'hero-stat' }, el('span', { class: 'hero-num' }, el('span', { class: 'verdict ' + verdictClass(row.farm_verdict), text: row.farm_verdict })), el('span', { class: 'hero-label', text: 'Farm verdict' }))
     ));
+    if (row.why) {
+      dialog.appendChild(el('p', { class: 'why', text: row.why }));
+    }
     var impliedSection = el('section', { class: 'detail-section' },
       el('h3', { text: 'Implied value' }),
       el('div', { class: 'equation' },

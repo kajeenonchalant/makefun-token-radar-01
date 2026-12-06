@@ -255,6 +255,7 @@ export interface RadarRow {
   farm_hours: number;
   farm_net_per_hour_usd: number;
   farm_verdict: string;
+  why: string;
   peer_multiple: number;
   peer_count: number;
   peer_source: 'category' | 'global';
@@ -799,6 +800,34 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
     }));
 }
 
+/** A compact dollar figure for the one-line "why this rank" note: $1.2B, $45.6M, $123K. */
+function compactUsd(n: number): string {
+  if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `$${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `$${Math.round(n / 1e3)}K`;
+  return `$${Math.round(n)}`;
+}
+
+/**
+ * One sentence per row saying why it ranks where it does, built only from the row's
+ * own figures already on the board: the two value components behind the blend, the
+ * launch odds and the net expected value per farm-hour. Presentation only — it
+ * changes no number the model computes, and the dashboard shows it in the detail
+ * hero so a reader sees the rank's reason before the arithmetic.
+ */
+export function whyFor(row: BoardRow): string {
+  const peer = row.model.peer_value_usd;
+  const fitted = row.model.fitted_value_usd;
+  const ratio = peer > 0 && fitted > 0 ? Math.max(peer, fitted) / Math.min(peer, fitted) : 1;
+  const agreement =
+    ratio < 1.5
+      ? 'the peer and fitted values agree'
+      : peer > fitted
+        ? 'the peer value runs ahead of the fitted value'
+        : 'the fitted value runs ahead of the peer value';
+  return `Rank ${row.rank} on ${compactUsd(row.implied_value_usd)} of implied value — ${agreement} (${compactUsd(peer)} peer, ${compactUsd(fitted)} fitted) — times a ${Math.round(row.launch_odds * 100)}% launch chance, worth ${compactUsd(row.farm_net_per_hour_usd)} of expected value per farm-hour.`;
+}
+
 /** A board row's compact form for data.js. */
 export function radarRow(row: BoardRow): RadarRow {
   return {
@@ -823,6 +852,7 @@ export function radarRow(row: BoardRow): RadarRow {
     farm_hours: row.farm_hours,
     farm_net_per_hour_usd: row.farm_net_per_hour_usd,
     farm_verdict: row.farm_verdict,
+    why: whyFor(row),
     peer_multiple: row.model.peer_multiple,
     peer_count: row.model.peer_count,
     peer_source: row.model.peer_source,
